@@ -5332,6 +5332,17 @@ static int io_connect(struct io_kiocb *req, unsigned int issue_flags)
 	ret = __sys_connect_file(req->file, &io->address,
 					req->connect.addr_len, file_flags);
 	if ((ret == -EAGAIN || ret == -EINPROGRESS) && force_nonblock) {
+		/*
+		 * __sys_connect_file() adds O_NONBLOCK from the socket
+		 * to every attempt, so a retry from io-wq fails with
+		 * -EAGAIN as well. A poll on the socket doesn't wait
+		 * until a retry can succeed. For example, an AF_UNIX
+		 * client reports EPOLLOUT right away while the
+		 * listener's backlog is full. Complete the request
+		 * with -EAGAIN, like connect(2) does.
+		 */
+		if (ret == -EAGAIN && (req->file->f_flags & O_NONBLOCK))
+			goto out;
 		if (req->async_data)
 			return -EAGAIN;
 		if (io_alloc_async_data(req)) {
