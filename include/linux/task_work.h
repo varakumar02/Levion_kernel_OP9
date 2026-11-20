@@ -21,9 +21,14 @@ enum task_work_notify_mode {
 
 int task_work_add(struct task_struct *task, struct callback_head *twork,
 			enum task_work_notify_mode mode);
+struct callback_head *task_work_cancel_match(struct task_struct *task,
+		bool (*match)(struct callback_head *, void *), void *data);
 
 struct callback_head *task_work_cancel(struct task_struct *, task_work_func_t);
 void task_work_run(void);
+
+void task_work_notify_signal(struct task_struct *task);
+bool task_work_run_pending(void);
 
 static inline void exit_task_work(struct task_struct *task)
 {

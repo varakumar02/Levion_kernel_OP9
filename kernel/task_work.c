@@ -33,7 +33,6 @@ int task_work_add(struct task_struct *task, struct callback_head *work,
 		  enum task_work_notify_mode notify)
 {
 	struct callback_head *head;
-	unsigned long flags;
 
 	do {
 		head = READ_ONCE(task->task_works);
@@ -49,17 +48,7 @@ int task_work_add(struct task_struct *task, struct callback_head *work,
 		set_notify_resume(task);
 		break;
 	case TWA_SIGNAL:
-		/*
-		 * Only grab the sighand lock if we don't already have some
-		 * task_work pending. This pairs with the smp_store_mb()
-		 * in get_signal(), see comment there.
-		 */
-		if (!(READ_ONCE(task->jobctl) & JOBCTL_TASK_WORK) &&
-		    lock_task_sighand(task, &flags)) {
-			task->jobctl |= JOBCTL_TASK_WORK;
-			signal_wake_up(task, 0);
-			unlock_task_sighand(task, &flags);
-		}
+		task_work_notify_signal(task);
 		break;
 	default:
 		WARN_ON_ONCE(1);
@@ -70,18 +59,19 @@ int task_work_add(struct task_struct *task, struct callback_head *work,
 }
 
 /**
- * task_work_cancel - cancel a pending work added by task_work_add()
+ * task_work_cancel_match - cancel a pending work added by task_work_add()
  * @task: the task which should execute the work
- * @func: identifies the work to remove
+ * @match: identifies the work to remove
+ * @data: argument passed to @match
  *
- * Find the last queued pending work with ->func == @func and remove
- * it from queue.
+ * Find the last queued pending work matching @match and remove it.
  *
  * RETURNS:
  * The found work or NULL if not found.
  */
 struct callback_head *
-task_work_cancel(struct task_struct *task, task_work_func_t func)
+task_work_cancel_match(struct task_struct *task,
+		       bool (*match)(struct callback_head *, void *), void *data)
 {
 	struct callback_head **pprev = &task->task_works;
 	struct callback_head *work;
@@ -97,7 +87,7 @@ task_work_cancel(struct task_struct *task, task_work_func_t func)
 	 */
 	raw_spin_lock_irqsave(&task->pi_lock, flags);
 	while ((work = READ_ONCE(*pprev))) {
-		if (work->func != func)
+		if (!match(work, data))
 			pprev = &work->next;
 		else if (cmpxchg(pprev, work, work->next) == work)
 			break;
@@ -105,6 +95,17 @@ task_work_cancel(struct task_struct *task, task_work_func_t func)
 	raw_spin_unlock_irqrestore(&task->pi_lock, flags);
 
 	return work;
+}
+
+static bool task_work_func_match(struct callback_head *work, void *data)
+{
+	return work->func == data;
+}
+
+struct callback_head *
+task_work_cancel(struct task_struct *task, task_work_func_t func)
+{
+	return task_work_cancel_match(task, task_work_func_match, func);
 }
 
 /**
@@ -143,4 +144,42 @@ void task_work_run(void)
 			cond_resched();
 		} while (work);
 	}
+}
+
+void task_work_notify_signal(struct task_struct *task)
+{
+	unsigned long flags;
+
+	/*
+	 * The lockless check pairs with the barrier in get_signal() and
+	 * task_work_run_pending().
+	 */
+	if (!(READ_ONCE(task->jobctl) & JOBCTL_TASK_WORK) &&
+	    lock_task_sighand(task, &flags)) {
+		task->jobctl |= JOBCTL_TASK_WORK;
+		signal_wake_up(task, 0);
+		unlock_task_sighand(task, &flags);
+	}
+}
+
+/* Run callbacks while consuming the signal notification used by 5.4. */
+bool task_work_run_pending(void)
+{
+	struct task_struct *task = current;
+	unsigned long flags;
+	bool pending;
+
+	if (!(READ_ONCE(task->jobctl) & JOBCTL_TASK_WORK) &&
+	    !READ_ONCE(task->task_works))
+		return false;
+
+	__set_current_state(TASK_RUNNING);
+	spin_lock_irqsave(&task->sighand->siglock, flags);
+	smp_store_mb(task->jobctl, task->jobctl & ~JOBCTL_TASK_WORK);
+	pending = READ_ONCE(task->task_works) != NULL;
+	recalc_sigpending();
+	spin_unlock_irqrestore(&task->sighand->siglock, flags);
+
+	task_work_run();
+	return pending;
 }
