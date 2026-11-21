@@ -743,6 +743,9 @@ int memshare_alloc(struct device *dev,
 					unsigned int block_size,
 					struct mem_blocks *pblk)
 {
+	if (!block_size)
+		return -EINVAL;
+
 	dev_dbg(memsh_drv->dev,
 		"memshare: allocation request for size: %d", block_size);
 
