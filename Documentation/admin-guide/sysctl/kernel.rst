@@ -410,12 +410,12 @@ Prevents all processes from creating new io_uring instances. Enabling this
 shrinks the kernel's attack surface.
 
 = ======================================================================
-0 All processes can create io_uring instances as normal. This is the
-  default setting.
+0 All processes can create io_uring instances as normal.
 1 io_uring creation is disabled (io_uring_setup() will fail with
   -EPERM) for unprivileged processes not in the io_uring_group group.
   Existing io_uring instances can still be used.  See the
-  documentation for io_uring_group for more information.
+  documentation for io_uring_group for more information. This is the
+  default setting.
 2 io_uring creation is disabled for all processes. io_uring_setup()
   always fails with -EPERM. Existing io_uring instances can still be
   used.
