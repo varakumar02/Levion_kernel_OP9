@@ -421,6 +421,11 @@ shrinks the kernel's attack surface.
   used.
 = ======================================================================
 
+The initial value is selected by ``CONFIG_IO_URING_DEFAULT_DISABLED``
+(0 by default). Changing this sysctl does not revoke existing rings or
+bypass SELinux and other access checks. Applications can be granted access
+in mode 1 through ``io_uring_group`` without giving them CAP_SYS_ADMIN.
+
 
 io_uring_group
 ==============
