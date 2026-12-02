@@ -744,6 +744,7 @@ enum {
 	REQ_F_NOWAIT_READ_BIT,
 	REQ_F_NOWAIT_WRITE_BIT,
 	REQ_F_ISREG_BIT,
+	REQ_F_SIGNALFD_BIT,
 
 	/* not a real bit, just to check we're not overflowing the space */
 	__REQ_F_LAST_BIT,
@@ -789,6 +790,8 @@ enum {
 	REQ_F_NOWAIT_WRITE	= BIT(REQ_F_NOWAIT_WRITE_BIT),
 	/* regular file */
 	REQ_F_ISREG		= BIT(REQ_F_ISREG_BIT),
+	/* poll armed on the task's signalfd wqh; notify can't use TWA_SIGNAL */
+	REQ_F_SIGNALFD		= BIT(REQ_F_SIGNALFD_BIT),
 	/* has creds assigned */
 	REQ_F_CREDS		= BIT(REQ_F_CREDS_BIT),
 	/* skip refcounting if not set */
@@ -2279,7 +2282,12 @@ static void io_req_task_work_add(struct io_kiocb *req)
 	 * processing task_work. There's no reliable way to tell if TWA_RESUME
 	 * will do the job.
 	 */
-	notify = (req->ctx->flags & IORING_SETUP_SQPOLL) ? TWA_NONE : TWA_SIGNAL;
+	if (req->ctx->flags & IORING_SETUP_SQPOLL)
+		notify = TWA_NONE;
+	else if (req->flags & REQ_F_SIGNALFD)
+		notify = TWA_RESUME;
+	else
+		notify = TWA_SIGNAL;
 	if (!task_work_add(tsk, &tctx->task_work, notify)) {
 		wake_up_process(tsk);
 		return;
@@ -5735,6 +5743,15 @@ static void __io_queue_proc(struct io_poll_iocb *poll, struct io_poll_table *pt,
 	pt->nr_entries++;
 	poll->head = head;
 	poll->wait.private = req;
+
+	/*
+	 * If we're polling the task's own signalfd wait queue, a wakeup can
+	 * come in with sighand->siglock already held (signalfd_notify runs
+	 * under it). Mark the request so the task-work notify uses TWA_RESUME
+	 * instead of TWA_SIGNAL, which would re-grab siglock and deadlock.
+	 */
+	if (head == &req->task->sighand->signalfd_wqh)
+		req->flags |= REQ_F_SIGNALFD;
 
 	if (poll->events & EPOLLEXCLUSIVE)
 		add_wait_queue_exclusive(head, &poll->wait);
